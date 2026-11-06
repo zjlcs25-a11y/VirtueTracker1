@@ -36,25 +36,25 @@ import {
 } from "lucide-react";
 import { VIRTUES, VICES, DEFAULT_WORKOUTS, HSPU_LEVELS, MILESTONES, INITIAL_MINDSET_REVIEW } from "./data";
 import { DailyLog, DayProgress, WorkoutDay, HspuLog, DayMindsetReviews, WholeLifeScores, Exercise, MindsetReview } from "./types";
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut, User } from "firebase/auth";
+import { onAuthStateChanged, signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, User } from "firebase/auth";
 import { doc, onSnapshot, setDoc } from "firebase/firestore";
 import { auth, db, isFirebaseConfigured } from "./firebase";
 
 const getEstTodayString = (): string => {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+const safeReadJson = <T,>(key: string, fallback: T): T => {
   try {
-    const formatter = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/New_York",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit"
-    });
-    return formatter.format(new Date());
-  } catch (e) {
-    const d = new Date();
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const dd = String(d.getDate()).padStart(2, "0");
-    return `${yyyy}-${mm}-${dd}`;
+    const saved = localStorage.getItem(key);
+    if (!saved) return fallback;
+    return JSON.parse(saved) as T;
+  } catch {
+    return fallback;
   }
 };
 
@@ -62,22 +62,18 @@ export default function App() {
   // --- STATE ---
   const [activeTab, setActiveTab] = useState<"overview" | "workout" | "review" | "hspu" | "life" | "streaks" | "settings">("overview");
   
-  // Initialize with current EST date
-  const estToday = getEstTodayString();
-  const [selectedDate, setSelectedDate] = useState<string>(estToday);
-  const isLocked = selectedDate !== estToday;
+  // Initialize from the machine's local date so the weekly workout/day selection matches the user's local time settings.
+  const todayDate = getEstTodayString();
+  const [selectedDate, setSelectedDate] = useState<string>(todayDate);
+  const isLocked = selectedDate !== todayDate;
   
   // Virtue / Vice logging per day - starts completely clean for Daily Review
-  const [dayProgress, setDayProgress] = useState<DayProgress>(() => {
-    const saved = localStorage.getItem("vt_day_progress");
-    if (saved) return JSON.parse(saved);
-    return {};
-  });
+  const [dayProgress, setDayProgress] = useState<DayProgress>(() => safeReadJson<DayProgress>("vt_day_progress", {}));
 
   // Workout persistent weights
   const [exerciseWeights, setExerciseWeights] = useState<Record<string, number>>(() => {
-    const saved = localStorage.getItem("vt_exercise_weights");
-    if (saved) return JSON.parse(saved);
+    const saved = safeReadJson<Record<string, number>>("vt_exercise_weights", {});
+    if (Object.keys(saved).length > 0) return saved;
     
     // Extract defaults
     const defaults: Record<string, number> = {};
@@ -90,72 +86,59 @@ export default function App() {
   });
 
   // Editable workout schedule - starts from the default program, fully user-editable from here on
-  const [customWorkouts, setCustomWorkouts] = useState<WorkoutDay[]>(() => {
-    const saved = localStorage.getItem("vt_custom_workouts");
-    if (saved) return JSON.parse(saved);
-    return DEFAULT_WORKOUTS;
-  });
+  const [customWorkouts, setCustomWorkouts] = useState<WorkoutDay[]>(() => safeReadJson<WorkoutDay[]>("vt_custom_workouts", DEFAULT_WORKOUTS));
   useEffect(() => {
     localStorage.setItem("vt_custom_workouts", JSON.stringify(customWorkouts));
   }, [customWorkouts]);
 
   // Which schedule day applies to a given date - chosen manually, not locked to the calendar weekday
-  const [workoutDaySelections, setWorkoutDaySelections] = useState<Record<string, number>>(() => {
-    const saved = localStorage.getItem("vt_workout_day_selections");
-    if (saved) return JSON.parse(saved);
-    return {};
-  });
+  const [workoutDaySelections, setWorkoutDaySelections] = useState<Record<string, number>>(() => safeReadJson<Record<string, number>>("vt_workout_day_selections", {}));
+  const getDefaultWorkoutIndexForDate = (dateString: string): number => {
+    const day = new Date(`${dateString}T12:00:00`).getDay();
+    return day === 0 || day === 6 ? -1 : day - 1;
+  };
+  useEffect(() => {
+    if (workoutDaySelections[selectedDate] === undefined) {
+      setWorkoutDaySelections(prev => ({
+        ...prev,
+        [selectedDate]: getDefaultWorkoutIndexForDate(selectedDate)
+      }));
+    }
+  }, [selectedDate, workoutDaySelections]);
   useEffect(() => {
     localStorage.setItem("vt_workout_day_selections", JSON.stringify(workoutDaySelections));
   }, [workoutDaySelections]);
 
   // Workout completed sets history
-  const [completedSetsHistory, setCompletedSetsHistory] = useState<Record<string, Record<string, boolean[]>>>(() => {
-    const saved = localStorage.getItem("vt_completed_sets");
-    if (saved) return JSON.parse(saved);
-    return {};
-  });
+  const [completedSetsHistory, setCompletedSetsHistory] = useState<Record<string, Record<string, boolean[]>>>(() => safeReadJson<Record<string, Record<string, boolean[]>>>("vt_completed_sets", {}));
 
   // HSPU Progression logger - starts completely clean
-  const [hspuLog, setHspuLog] = useState<HspuLog>(() => {
-    const saved = localStorage.getItem("vt_hspu_log");
-    if (saved) return JSON.parse(saved);
-    return {
+  const [hspuLog, setHspuLog] = useState<HspuLog>(() => safeReadJson<HspuLog>("vt_hspu_log", {
       totalSessions: 0,
       activeStreak: 0,
       completedMilestones: [],
       loggedDates: []
-    };
-  });
+  }));
 
   // Mindset Daily Review
-  const [mindsetReviews, setMindsetReviews] = useState<DayMindsetReviews>(() => {
-    const saved = localStorage.getItem("vt_mindset_reviews");
-    if (saved) return JSON.parse(saved);
-    return {};
-  });
+  const [mindsetReviews, setMindsetReviews] = useState<DayMindsetReviews>(() => safeReadJson<DayMindsetReviews>("vt_mindset_reviews", {}));
 
   // Whole Life Scores - starts with no data
   const [wholeLifeScores, setWholeLifeScores] = useState<WholeLifeScores>(() => {
-    const saved = localStorage.getItem("vt_whole_life");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        return {
-          health: parsed.health !== undefined ? parsed.health : null,
-          mentalEmotional: parsed.mentalEmotional !== undefined ? parsed.mentalEmotional : null,
-          partnerSignificantOther: parsed.partnerSignificantOther !== undefined ? parsed.partnerSignificantOther : null,
-          family: parsed.family !== undefined ? parsed.family : null,
-          friends: parsed.friends !== undefined ? parsed.friends : null,
-          mission: parsed.mission !== undefined ? parsed.mission : null,
-          experiences: parsed.experiences !== undefined ? parsed.experiences : null,
-          spirit: parsed.spirit !== undefined ? parsed.spirit : null,
-          finances: parsed.finances !== undefined ? parsed.finances : null,
-          learning: parsed.learning !== undefined ? parsed.learning : null
-        };
-      } catch (e) {
-        // fallback
-      }
+    const parsed = safeReadJson<Record<string, number | null> | null>("vt_whole_life", null);
+    if (parsed) {
+      return {
+        health: parsed.health !== undefined ? parsed.health : null,
+        mentalEmotional: parsed.mentalEmotional !== undefined ? parsed.mentalEmotional : null,
+        partnerSignificantOther: parsed.partnerSignificantOther !== undefined ? parsed.partnerSignificantOther : null,
+        family: parsed.family !== undefined ? parsed.family : null,
+        friends: parsed.friends !== undefined ? parsed.friends : null,
+        mission: parsed.mission !== undefined ? parsed.mission : null,
+        experiences: parsed.experiences !== undefined ? parsed.experiences : null,
+        spirit: parsed.spirit !== undefined ? parsed.spirit : null,
+        finances: parsed.finances !== undefined ? parsed.finances : null,
+        learning: parsed.learning !== undefined ? parsed.learning : null
+      };
     }
     return {
       health: null,
@@ -180,19 +163,14 @@ export default function App() {
   }
 
   const [initialStreaks, setInitialStreaks] = useState<InitialStreaks>(() => {
-    const saved = localStorage.getItem("vt_initial_streaks");
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        return {
-          virtues: parsed.virtues || {},
-          vices: parsed.vices || {},
-          setupCompleted: !!parsed.setupCompleted,
-          sobrietyDate: parsed.sobrietyDate || ""
-        };
-      } catch (e) {
-        // Fallback
-      }
+    const parsed = safeReadJson<Record<string, any> | null>("vt_initial_streaks", null);
+    if (parsed) {
+      return {
+        virtues: parsed.virtues || {},
+        vices: parsed.vices || {},
+        setupCompleted: !!parsed.setupCompleted,
+        sobrietyDate: parsed.sobrietyDate || ""
+      };
     }
     
     const virtuesDefault: Record<string, number> = {};
@@ -258,12 +236,10 @@ export default function App() {
 
   // Current Calendar state (dynamic based on EST today)
   const [calendarYear, setCalendarYear] = useState<number>(() => {
-    const estToday = getEstTodayString();
-    return Number(estToday.split("-")[0]);
+    return Number(todayDate.split("-")[0]);
   });
   const [calendarMonth, setCalendarMonth] = useState<number>(() => {
-    const estToday = getEstTodayString();
-    return Number(estToday.split("-")[1]) - 1; // 0-indexed month
+    return Number(todayDate.split("-")[1]) - 1; // 0-indexed month
   });
 
   // --- PERSISTENCE EFFECT ---
@@ -302,6 +278,7 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState<string>("");
   const [loginError, setLoginError] = useState<string>("");
   const [loginBusy, setLoginBusy] = useState<boolean>(false);
+  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const hasLoadedCloudRef = useRef<boolean>(false);
   const suppressPullUntilRef = useRef<number>(0);
 
@@ -317,8 +294,6 @@ export default function App() {
   }, []);
 
   // Pull: subscribe to this account's data doc and hydrate local state on every remote change.
-  // Skips applying incoming data for a few seconds after we've just pushed a local change, so a
-  // slightly-stale read can't stomp on an edit you just made (e.g. saving something in Settings).
   useEffect(() => {
     if (!isFirebaseConfigured || !cloudUser) return;
     const ref = doc(db, "users", cloudUser.uid, "appData", "state");
@@ -340,11 +315,10 @@ export default function App() {
     return () => unsub();
   }, [cloudUser]);
 
-  // Push: whenever local data changes (after the initial cloud load), write it back up, debounced
+  // Push: whenever local data changes (after the initial cloud load), write it back up.
   useEffect(() => {
     if (!isFirebaseConfigured || !cloudUser || !hasLoadedCloudRef.current) return;
     const ref = doc(db, "users", cloudUser.uid, "appData", "state");
-    // Hold off applying anything pulled from the cloud until well after this write lands.
     suppressPullUntilRef.current = Date.now() + 4000;
     const t = setTimeout(() => {
       setDoc(ref, {
@@ -361,9 +335,14 @@ export default function App() {
     setLoginError("");
     setLoginBusy(true);
     try {
+      if (authMode === "signup") {
+        await createUserWithEmailAndPassword(auth, loginEmail.trim(), loginPassword);
+        return;
+      }
       await signInWithEmailAndPassword(auth, loginEmail.trim(), loginPassword);
     } catch (err: any) {
-      setLoginError(err?.message?.replace("Firebase: ", "") || "Sign in failed.");
+      const details = err?.message || "Authentication failed.";
+      setLoginError(details.replace("Firebase: ", ""));
     } finally {
       setLoginBusy(false);
     }
@@ -385,9 +364,9 @@ export default function App() {
     setViewedDayNum(selectedDayOfWeek);
   }, [selectedDate, selectedDayOfWeek]);
 
-  // Which workout applies to the selected date - manually chosen (not tied to weekday),
-  // so it works with a rotating/irregular shift schedule. -1 means "Rest / not set".
-  const currentWorkoutDayIndex = workoutDaySelections[selectedDate] ?? -1;
+  // Default to the selected date's local weekday when no explicit workout day has been chosen yet.
+  // This keeps the 10-Week Mass tab aligned with the machine's local time settings instead of falling back to Rest.
+  const currentWorkoutDayIndex = workoutDaySelections[selectedDate] ?? getDefaultWorkoutIndexForDate(selectedDate);
 
   const isWorkoutTabLocked = isLocked;
 
@@ -473,18 +452,12 @@ export default function App() {
   // Positive affirmation + green shading, shown when marking something complete (not when un-marking).
   // Persisted per date+virtue so it stays visible if you navigate away and come back, or reload the app -
   // only clears if you dismiss it or un-mark the item.
-  const [celebrationRecords, setCelebrationRecords] = useState<Record<string, { title: string; message: string }>>(() => {
-    const saved = localStorage.getItem("vt_celebration_records");
-    return saved ? JSON.parse(saved) : {};
-  });
+  const [celebrationRecords, setCelebrationRecords] = useState<Record<string, { title: string; message: string }>>(() => safeReadJson<Record<string, { title: string; message: string }>>("vt_celebration_records", {}));
   useEffect(() => {
     localStorage.setItem("vt_celebration_records", JSON.stringify(celebrationRecords));
   }, [celebrationRecords]);
 
-  const [celebrationDismissed, setCelebrationDismissed] = useState<Record<string, boolean>>(() => {
-    const saved = localStorage.getItem("vt_celebration_dismissed");
-    return saved ? JSON.parse(saved) : {};
-  });
+  const [celebrationDismissed, setCelebrationDismissed] = useState<Record<string, boolean>>(() => safeReadJson<Record<string, boolean>>("vt_celebration_dismissed", {}));
   useEffect(() => {
     localStorage.setItem("vt_celebration_dismissed", JSON.stringify(celebrationDismissed));
   }, [celebrationDismissed]);
@@ -950,8 +923,8 @@ export default function App() {
       const isSelected = dateKey === selectedDate;
       const progress = dayProgress[dateKey];
       
-      const isPrior = dateKey < estToday;
-      const isFuture = dateKey > estToday;
+      const isPrior = dateKey < todayDate;
+      const isFuture = dateKey > todayDate;
 
       // Default neutral colors
       let dayBg = "bg-slate-900/40 hover:bg-slate-850/40 border-slate-800/80";
@@ -999,13 +972,21 @@ export default function App() {
             {day}
           </span>
           {progress && (
-            <div className="flex gap-1 justify-end w-full">
-              {progress.virtues.length > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              )}
-              {progress.vices.length > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
-              )}
+            <div className="flex flex-wrap justify-end items-center gap-1 w-full max-w-[60px]">
+              {Array.from({ length: Math.min(5, progress.virtues.length) }, (_, index) => (
+                <span
+                  key={`virtue-dot-${dateKey}-${index}`}
+                  className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_0_1px_rgba(16,185,129,0.25)]"
+                  title={`${progress.virtues.length} virtue${progress.virtues.length === 1 ? "" : "s"} logged`}
+                />
+              ))}
+              {Array.from({ length: Math.min(5, progress.vices.length) }, (_, index) => (
+                <span
+                  key={`vice-dot-${dateKey}-${index}`}
+                  className="w-2 h-2 rounded-full bg-red-400 shadow-[0_0_0_1px_rgba(248,113,113,0.25)]"
+                  title={`${progress.vices.length} vice${progress.vices.length === 1 ? "" : "s"} logged`}
+                />
+              ))}
             </div>
           )}
         </button>
@@ -1042,9 +1023,6 @@ export default function App() {
     });
   };
 
-  // Show a lightweight sign-in screen when Firebase is configured and no one's signed in yet.
-  // Skipped entirely (falls straight through to the app on local storage only) until you add real
-  // Firebase config values, so this never blocks you from using the app.
   if (isFirebaseConfigured && cloudAuthChecked && !cloudUser) {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6 font-sans">
@@ -1055,7 +1033,27 @@ export default function App() {
             </div>
             <h1 className="text-lg font-bold font-display text-white">Virtue Tracker</h1>
           </div>
-          <p className="text-xs text-slate-400">Sign in with the account you created in Firebase to sync across your devices.</p>
+          <p className="text-xs text-slate-400">
+            {authMode === "signin"
+              ? "Sign in with the account you created in Firebase to sync across your devices."
+              : "Create a Firebase account to keep your tracker synced across all your devices."}
+          </p>
+          <div className="flex rounded-xl border border-slate-700 bg-slate-950 p-1">
+            <button
+              type="button"
+              onClick={() => { setAuthMode("signin"); setLoginError(""); }}
+              className={`flex-1 rounded-lg py-2 text-xs font-semibold transition ${authMode === "signin" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-slate-200"}`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => { setAuthMode("signup"); setLoginError(""); }}
+              className={`flex-1 rounded-lg py-2 text-xs font-semibold transition ${authMode === "signup" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-slate-200"}`}
+            >
+              Create Account
+            </button>
+          </div>
           <div className="space-y-3">
             <input
               type="email"
@@ -1083,7 +1081,7 @@ export default function App() {
             disabled={loginBusy}
             className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition disabled:opacity-50"
           >
-            {loginBusy ? "Signing in..." : "Sign In"}
+            {loginBusy ? (authMode === "signup" ? "Creating account..." : "Signing in...") : (authMode === "signup" ? "Create Account" : "Sign In")}
           </button>
         </form>
       </div>
@@ -1320,15 +1318,15 @@ export default function App() {
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-purple-400" />
               <span>
-                <strong>🔒 READ-ONLY HISTORICAL VIEW</strong>: You are viewing a date other than today. Editing is disabled. Select the current EST date (<strong>{estToday}</strong>) to log your progress.
+                <strong>🔒 READ-ONLY HISTORICAL VIEW</strong>: You are viewing a date other than today. Editing is disabled. Select the current local date (<strong>{todayDate}</strong>) to log your progress.
               </span>
             </div>
             <button
               onClick={() => {
-                setSelectedDate(estToday);
-                const [estY, estM] = estToday.split("-").map(Number);
-                setCalendarYear(estY);
-                setCalendarMonth(estM - 1);
+                setSelectedDate(todayDate);
+                const [todayY, todayM] = todayDate.split("-").map(Number);
+                setCalendarYear(todayY);
+                setCalendarMonth(todayM - 1);
               }}
               className="px-3 py-1 rounded bg-purple-500/20 hover:bg-purple-500/30 text-[10px] font-bold font-mono text-purple-300 uppercase transition border border-purple-500/30 whitespace-nowrap cursor-pointer"
             >
