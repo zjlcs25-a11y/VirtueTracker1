@@ -1,6 +1,6 @@
 import { WorkoutDay, HspuLevel, MindsetReview } from "./types";
 
-export const VIRTUES = ["Pray", "Workout", "Ate Healthy", "Daily Review", "Journal"];
+export const VIRTUES = ["Pray", "Bible Reading", "Wake Up 5 AM (Work Day)", "Workout", "Ate Healthy", "Daily Review", "Journal"];
 export const VICES = ["THC", "ViceX", "Sloth", "Consumption", "Sugar"];
 
 export const DEFAULT_WORKOUTS: WorkoutDay[] = [

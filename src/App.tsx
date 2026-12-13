@@ -39,6 +39,7 @@ import { DailyLog, DayProgress, WorkoutDay, HspuLog, DayMindsetReviews, WholeLif
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, User } from "firebase/auth";
 import { doc, onSnapshot, setDoc } from "firebase/firestore";
 import { auth, db, isFirebaseConfigured } from "./firebase";
+import HeroPanel from "./Hero";
 
 const getEstTodayString = (): string => {
   const d = new Date();
@@ -60,6 +61,7 @@ const safeReadJson = <T,>(key: string, fallback: T): T => {
 
 export default function App() {
   // --- STATE ---
+  const [showCalendar, setShowCalendar] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<"overview" | "workout" | "review" | "hspu" | "life" | "streaks" | "settings">("overview");
   
   // Initialize from the machine's local date so the weekly workout/day selection matches the user's local time settings.
@@ -1348,7 +1350,18 @@ export default function App() {
               transition={{ duration: 0.2 }}
               className="space-y-6"
             >
+              {/* Hero home */}
+              <HeroPanel dayProgress={dayProgress} todayKey={getEstTodayString()} />
+
+              <button
+                onClick={() => setShowCalendar(v => !v)}
+                className="w-full p-3 rounded-xl bg-slate-900/40 border border-slate-800 text-slate-400 hover:text-slate-200 text-sm font-medium transition"
+              >
+                {showCalendar ? "Hide history calendar" : "Show history calendar"}
+              </button>
+
               {/* Calendar Grid Box */}
+              {showCalendar && (
               <div className="bg-slate-900/40 rounded-2xl border border-slate-800 p-6 shadow-xl">
                 {/* Header navigation */}
                 <div className="flex items-center justify-between mb-6">
@@ -1387,6 +1400,7 @@ export default function App() {
                   {renderCalendarDays()}
                 </div>
               </div>
+              )}
 
               {/* Toggles Panel for Selected Date */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
